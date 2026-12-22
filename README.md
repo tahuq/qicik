@@ -1,105 +1,61 @@
-# qicik
+# mezun
 
-A tiny Python checker: dir report for archives, readable in one sitting.
+mezun is a validator for schema change scripts, confirming that they line up unambiguously and are safe to rerun from scratch.
 
-Dir report checks for archives (python, single file, no dependencies)
+## Branch collisions
 
+Parallel work often yields two files claiming the same number, and Git raises no conflict since their names are distinct. Environments that applied the first quietly omit the second. Date based numbering helps, yet lets an older file arrive after newer ones shipped.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about dir report
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/tahuq/qicik/releases) and [wiki](https://github.com/tahuq/qicik/wiki)
-
-## The problem
-
-Edge cases drive this project. Example one: tar stores Unix permissions and owners that zip usually does not. Example two: the central directory at the end of a zip is the authoritative index.
-
-## Setup
+## Usage
 
 ```sh
-pip install git+https://github.com/tahuq/qicik
+mezun ./schema/changes
+mezun ./schema/changes --applied prod_versions.txt
+mezun --strict --base upstream/release ./schema/changes
 ```
 
-Zero dependencies; requires Python 3.10 or newer.
-
-## Quick start
-
-```sh
-python -m qicik sample.zip
-```
-
-From code:
-
-```python
-from main import run
-
-code = run(["--json", "sample.zip"])
-raise SystemExit(code)
-```
-
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
-
-## Command-line options
-
-| Option | Effect |
-|---|---|
-| `--no-output` | only the exit status matters |
-| `--from-stdin` | take input on standard input |
-| `--json` | emit a JSON array of findings |
-| `--apply` | write fixes to a new file |
+Supplying the recorded history lets it reconcile disk against reality. The third looks at what a branch adds relative to its target.
 
 ## Checks
 
-- A small archive can expand to a huge size (decompression bombs).
-- ZIP file names have no fixed encoding unless the UTF-8 flag is set.
-- Entries with ../ in the name can write outside the target directory (zip slip).
+- Duplicate or skipped version numbers.
+- A new migration that sorts before one already applied.
+- Applied files whose checksum has since changed.
+- Missing down scripts where the project convention requires them.
+- Statements that cannot run inside a transaction mixed with ones that can.
 
-## Common questions
+## Risky statements
 
-**Same input, same output?**
-Yes, byte for byte.
+Some statements are valid and still dangerous on a busy table. Adding an index without the concurrent option blocks writes, adding a column with a volatile default rewrites the table and renaming a column breaks the application instances still running the old code. mezun reports these as warnings with the safer two step alternative.
 
-**CI friendly?**
-Yes; exit status plus optional JSON.
+## Dialect
 
+Parsing is aimed at PostgreSQL and uses its own grammar library, so dollar quoted function bodies and comments are handled properly instead of being split on semicolons. MySQL and SQLite are supported for the ordering checks only.
 
-## Not supported
+## Never connects
 
-No automatic repair of broken entrys; they are listed instead.
+No database connection is made and no credentials are needed. The applied list is a plain text file you can export from whatever bookkeeping table your migration runner keeps. This keeps the check cheap enough to run on every pull request.
 
-## Reporting issues
+## Waivers
 
-Please paste the exact input; most bugs are edge cases.
+A comment at the top of a file, `-- mezun: allow rewrite reason`, silences one warning for that migration. The reason is mandatory and appears in the report, so that the decision stays visible to the next reader.
 
-## Reference
+## Renumbering
 
-Tar stores Unix permissions and owners that zip usually does not. The central directory at the end of a zip is the authoritative index. A small archive can expand to a huge size (decompression bombs). ZIP file names have no fixed encoding unless the UTF-8 flag is set. Entries with ../ in the name can write outside the target directory (zip slip). Timestamps in zip have two-second resolution and no time zone.
+`mezun renumber` moves the files introduced by your branch to follow the newest one on the base, preserving their relative order, and updates references in a manifest if there is one. It refuses to touch any file that appears in the applied list.
 
-## Example run
+## Exit status
 
-```
-[FIXABLE] qicik entry=1 tar stores Unix permissions and owners that zip usually does
-[FIXABLE] qicik entry=2 the central directory at the end of a zip is the authoritati
-[WARN] qicik entry=3 a small archive can expand to a huge size (decompression bom
-[OK] qicik entry=4 ZIP file names have no fixed encoding unless the UTF-8 flag 
-[OK] qicik entry=5 entries with ../ in the name can write outside the target di
-[OK] qicik entry=6 timestamps in zip have two-second resolution and no time zon
-[WARN] qicik entry=7 tar stores Unix permissions and owners that zip usually does
-[OK] qicik entry=8 the central directory at the end of a zip is the authoritati
-```
+The command exits with 0 if the sequence is sound, 1 for errors and 2 if only warnings were found under `--strict`.
 
-## How it is tested
+## Naming
 
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
+Files must start with digits followed by an underscore and a short description, and the pattern can be changed with `--name-pattern` for projects with a different convention. Stray files such as editor backups are listed so they are not picked up by a runner that loads everything in the folder.
 
-## Principles
+## Seeds and data changes
 
-Fails closed; options open it up. Results on stdout, errors on stderr. Stable ordering of results.
+Files that only move rows are held to a different standard from files that change structure. A large update without batching is flagged because it holds locks for as long as it runs and can fill the write ahead log.
 
-## Releases
+## Baseline for old projects
 
-- 0.1.0 published as a GitHub release.
+`--since 0100` limits statement analysis to files numbered after that point, so years of history do not produce hundreds of warnings on the first day. Ordering checks still cover everything.
